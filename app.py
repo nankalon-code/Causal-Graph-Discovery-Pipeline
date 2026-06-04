@@ -39,20 +39,46 @@ STATIC = BASE / "frontend"
 OUTPUTS = BASE / "outputs"
 OUTPUTS.mkdir(exist_ok=True)
 
-app = Flask(__name__, static_folder=str(STATIC), static_url_path="/")
-CORS(app)
+import threading
+import uuid
 
-# ── Global cache (avoids re-running on every request) ────────────────────────
-_CACHE = {}
+app = Flask(__name__, static_folder=str(STATIC), static_url_path="/")
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "causallens_secure_session_key_98765")
+CORS(app, supports_credentials=True)
+
+# ── Thread-safe Global Data Cache (Shared) ───────────────────────────────────
+_DATA_CACHE = None
+_DATA_LOCK = threading.Lock()
 
 
 def _get_data():
-    if "processed" not in _CACHE:
-        log.info("Loading dataset …")
-        raw = fetch_world_bank_data(use_cache=True)
-        _CACHE["raw"] = raw
-        _CACHE["processed"] = preprocess(raw)
-    return _CACHE["processed"]
+    global _DATA_CACHE
+    with _DATA_LOCK:
+        if _DATA_CACHE is None:
+            log.info("Loading dataset ...")
+            raw = fetch_world_bank_data(use_cache=True)
+            _DATA_CACHE = preprocess(raw)
+    return _DATA_CACHE
+
+
+# ── Thread-safe Session-Isolated Causal Results Cache ────────────────────────
+_SESSION_CACHES = {}
+_CACHES_LOCK = threading.Lock()
+
+
+def _get_session_cache():
+    from flask import session
+    if "session_id" not in session:
+        session["session_id"] = str(uuid.uuid4())
+    sid = session["session_id"]
+    with _CACHES_LOCK:
+        if sid not in _SESSION_CACHES:
+            # Prune to prevent memory growth if too many sessions accumulate
+            if len(_SESSION_CACHES) > 100:
+                oldest_sid = next(iter(_SESSION_CACHES))
+                _SESSION_CACHES.pop(oldest_sid, None)
+            _SESSION_CACHES[sid] = {}
+        return _SESSION_CACHES[sid]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -108,24 +134,25 @@ def discover():
         log.info(f"Running {algo.upper()} on {data.shape} array …")
 
         main_result = None
+        cache = _get_session_cache()
 
         if algo == "pc":
             alpha   = float(params.get("alpha", 0.05))
             ci_test = params.get("ci_test", "fisherz")
             res     = run_pc(data, col_names, alpha=alpha, ci_test=ci_test)
-            _CACHE["pc"] = res
+            cache["pc"] = res
             main_result = res
 
         elif algo == "ges":
             score = params.get("score_fn", "local_score_BIC")
             res   = run_ges(data, col_names, score_fn=score)
-            _CACHE["ges"] = res
+            cache["ges"] = res
             main_result = res
 
         elif algo == "fci":
             alpha   = float(params.get("alpha", 0.05))
             res     = run_fci(data, col_names, alpha=alpha)
-            _CACHE["fci"] = res
+            cache["fci"] = res
             main_result = res
 
         elif algo == "ensemble":
@@ -138,12 +165,12 @@ def discover():
             ges_res   = run_ges(data, col_names, score_fn=score)
             fci_res   = run_fci(data, col_names, alpha=alpha)
 
-            _CACHE["pc"]  = pc_res
-            _CACHE["ges"] = ges_res
-            _CACHE["fci"] = fci_res
+            cache["pc"]  = pc_res
+            cache["ges"] = ges_res
+            cache["fci"] = fci_res
 
             consensus = build_consensus([pc_res, ges_res, fci_res], col_names, threshold=threshold)
-            _CACHE["ensemble"] = consensus
+            cache["ensemble"] = consensus
             main_result = consensus
 
         elif algo == "stability":
@@ -175,18 +202,18 @@ def discover():
                 n_nodes=len(col_names),
                 n_edges=len(stab.stable_edges),
             )
-            _CACHE["stability"] = res
+            cache["stability"] = res
             main_result = res
 
         elif algo == "lingam":
             res = run_lingam(data, col_names)
-            _CACHE["lingam"] = res
+            cache["lingam"] = res
             main_result = res
 
         elif algo == "var_lingam":
             lags = int(params.get("lags", 2))
             res = run_var_lingam(data, col_names, lags=lags)
-            _CACHE["var_lingam"] = res
+            cache["var_lingam"] = res
             main_result = res
 
         elif algo == "pcmci":
@@ -227,7 +254,7 @@ def discover():
                 n_nodes=len(g.nodes),
                 n_edges=len(edges),
             )
-            _CACHE["pcmci"] = res
+            cache["pcmci"] = res
             main_result = res
 
         else:
@@ -262,7 +289,7 @@ def calculate_effect():
         df = p["df_clean"]
         col_names = p["columns"]
         
-        result = _CACHE.get(algo)
+        result = _get_session_cache().get(algo)
         if not result:
             return jsonify({"error": f"Run {algo.upper()} first to generate a causal graph"}), 400
             
@@ -326,7 +353,8 @@ def viz_degree_chart():
     """Degree comparison chart across cached algorithm results."""
     try:
         p       = _get_data()
-        cached  = [_CACHE.get(k) for k in ("pc", "ges", "fci") if k in _CACHE]
+        cache   = _get_session_cache()
+        cached  = [cache.get(k) for k in ("pc", "ges", "fci") if k in cache]
         if not cached:
             return jsonify({"error": "No algorithm results cached yet. Run /api/discover first."}), 400
         html = build_degree_chart(cached, p["columns"])
@@ -340,7 +368,8 @@ def viz_edge_agreement():
     """Edge agreement heatmap across cached algorithms."""
     try:
         p      = _get_data()
-        cached = [_CACHE.get(k) for k in ("pc", "ges", "fci") if k in _CACHE]
+        cache  = _get_session_cache()
+        cached = [cache.get(k) for k in ("pc", "ges", "fci") if k in cache]
         if not cached:
             return jsonify({"error": "Run ensemble first."}), 400
         html = build_edge_agreement_heatmap(cached, p["columns"])
@@ -354,7 +383,7 @@ def export_dag():
     """Export current DAG as static PNG."""
     try:
         algo   = request.args.get("algo", "pc")
-        result = _CACHE.get(algo)
+        result = _get_session_cache().get(algo)
         if not result:
             return jsonify({"error": f"No cached result for {algo}"}), 400
         p    = _get_data()
@@ -370,7 +399,7 @@ def export_edges():
     """Export discovered edges as JSON."""
     try:
         algo   = request.args.get("algo", "pc")
-        result = _CACHE.get(algo)
+        result = _get_session_cache().get(algo)
         if not result:
             return jsonify({"error": f"No cached result for {algo}"}), 400
         edges = [

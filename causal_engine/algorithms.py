@@ -127,8 +127,8 @@ def run_ges(data: np.ndarray,
     # which was broken in numpy 2.0. We patch it in-place.
     try:
         import causallearn.score.LocalScoreFunction as _lsf
-        _orig_bic = _lsf.local_score_BIC_from_cov
-        def _patched_bic(Data, i, PAi, parameters):
+        
+        def _patched_bic(Data, i, PAi, parameters=None):
             cov, n = Data
             if len(PAi) == 0:
                 sigma = float(np.ravel(cov[i, i])[0])
@@ -143,7 +143,28 @@ def run_ges(data: np.ndarray,
             sigma = max(sigma, 1e-12)
             k = len(PAi)
             return -0.5 * n * (np.log(sigma) + 1) - 0.5 * (k + 1) * np.log(n)
-        _lsf.local_score_BIC_from_cov = _patched_bic
+
+        def _patched_bic_from_data(Data, i, PAi, parameters=None):
+            cov = np.cov(Data.T, ddof=0)
+            n = Data.shape[0]
+            lambda_value = 0.5 if parameters is None else parameters.get("lambda_value", 0.5)
+            sigma = float(np.ravel(cov[i, i])[0])
+            if len(PAi) > 0:
+                yX = np.asarray(cov[np.ix_([i], PAi)], dtype=float)
+                XX = np.asarray(cov[np.ix_(PAi, PAi)], dtype=float)
+                try:
+                    XX_inv = np.linalg.inv(XX)
+                except np.linalg.LinAlgError:
+                    XX_inv = np.linalg.pinv(XX)
+                sigma = float(np.ravel(cov[i, i] - yX @ XX_inv @ yX.T)[0])
+            if sigma <= 0:
+                sigma = np.finfo(float).eps
+            likelihood = -0.5 * n * (1 + np.log(sigma))
+            penalty = lambda_value * (len(PAi) + 1) * np.log(n)
+            return likelihood - penalty
+
+        _lsf.local_score_BIC_from_cov.__code__ = _patched_bic.__code__
+        _lsf.local_score_BIC.__code__ = _patched_bic_from_data.__code__
     except Exception as patch_err:
         print(f"[GES] Could not apply numpy patch: {patch_err}")
 
@@ -242,15 +263,16 @@ def build_consensus(results: List[CausalResult],
     edge_list = []
 
     for i in range(n):
-        for j in range(n):
+        for j in range(i + 1, n):
             fwd_ratio = vote_fwd[i, j] / total
             bwd_ratio = vote_fwd[j, i] / total
-            if fwd_ratio >= threshold and fwd_ratio > bwd_ratio:
-                adj_matrix[i, j] = 1
-                edge_list.append((col_names[i], col_names[j], fwd_ratio))
-            elif bwd_ratio >= threshold and bwd_ratio > fwd_ratio:
-                adj_matrix[j, i] = 1
-                edge_list.append((col_names[j], col_names[i], bwd_ratio))
+            if fwd_ratio >= threshold or bwd_ratio >= threshold:
+                if fwd_ratio >= bwd_ratio:
+                    adj_matrix[i, j] = 1
+                    edge_list.append((col_names[i], col_names[j], fwd_ratio))
+                else:
+                    adj_matrix[j, i] = 1
+                    edge_list.append((col_names[j], col_names[i], bwd_ratio))
 
     g = nx.DiGraph()
     g.add_nodes_from(col_names)
