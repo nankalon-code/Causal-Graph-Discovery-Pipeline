@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CausalLens — Causal Discovery from Observational Data</title>
+  <meta name="description" content="Recover causal graphs from macroeconomic observational data using PC, GES, and FCI algorithms." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <header class="header">
+    <div class="header-inner">
+      <div class="logo">
+        <div class="logo-mark">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <span class="logo-name">CausalLens</span>
+      </div>
+      <div class="header-badges">
+        <span class="badge badge-green" id="status-badge">Connecting</span>
+        <span class="badge badge-dim">PC / GES / FCI</span>
+        <span class="badge badge-dim">400 observations</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="main">
+
+    <!-- Sidebar -->
+    <aside class="sidebar">
+
+      <div class="section-label">Algorithm</div>
+      <div class="algo-grid">
+        <button class="algo-btn active" data-algo="pc">
+          <span class="algo-name">PC</span>
+          <span class="algo-sub">Constraint-based</span>
+        </button>
+        <button class="algo-btn" data-algo="ges">
+          <span class="algo-name">GES</span>
+          <span class="algo-sub">Score-based</span>
+        </button>
+        <button class="algo-btn" data-algo="fci">
+          <span class="algo-name">FCI</span>
+          <span class="algo-sub">Latent vars</span>
+        </button>
+        <button class="algo-btn algo-ensemble" data-algo="ensemble">
+          <span class="algo-name">Ensemble</span>
+          <span class="algo-sub">Consensus graph</span>
+        </button>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- PC params -->
+      <div id="pc-params" class="param-panel">
+        <div class="section-label" style="border:none;padding-top:0;">PC Parameters</div>
+        <div class="param-group">
+          <label class="param-label">Significance level (a)</label>
+          <div class="slider-row">
+            <input type="range" id="alpha-slider" min="0.01" max="0.20" step="0.01" value="0.05" class="slider" />
+            <span class="slider-val" id="alpha-val">0.05</span>
+          </div>
+        </div>
+        <div class="param-group">
+          <label class="param-label">CI Test</label>
+          <select class="select" id="ci-test">
+            <option value="fisherz">Fisher-Z (linear Gaussian)</option>
+            <option value="kci">KCI (non-parametric)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- GES params -->
+      <div id="ges-params" class="param-panel" style="display:none">
+        <div class="section-label" style="border:none;padding-top:0;">GES Parameters</div>
+        <div class="param-group">
+          <label class="param-label">Score function</label>
+          <select class="select" id="score-fn">
+            <option value="local_score_BIC">BIC</option>
+            <option value="local_score_BDeu">BDeu (Bayesian)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Ensemble params -->
+      <div id="ensemble-params" class="param-panel" style="display:none">
+        <div class="section-label" style="border:none;padding-top:0;">Ensemble Parameters</div>
+        <div class="param-group">
+          <label class="param-label">Consensus threshold</label>
+          <div class="slider-row">
+            <input type="range" id="threshold-slider" min="0.33" max="1.0" step="0.17" value="0.5" class="slider" />
+            <span class="slider-val" id="threshold-val">0.50</span>
+          </div>
+        </div>
+        <div class="param-group">
+          <label class="param-label">Significance level (a)</label>
+          <div class="slider-row">
+            <input type="range" id="ens-alpha-slider" min="0.01" max="0.20" step="0.01" value="0.05" class="slider" />
+            <span class="slider-val" id="ens-alpha-val">0.05</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-label">Layout</div>
+      <div class="layout-btns">
+        <button class="layout-btn active" data-layout="hierarchical">Hierarchical</button>
+        <button class="layout-btn" data-layout="spring">Spring</button>
+        <button class="layout-btn" data-layout="circular">Circular</button>
+      </div>
+
+      <button class="run-btn" id="run-btn" onclick="runDiscovery()">
+        <span id="run-label">Run Discovery</span>
+      </button>
+
+      <div class="divider"></div>
+      <div class="section-label">Results</div>
+      <div class="metrics-grid">
+        <div class="metric-card"><span class="metric-val" id="m-nodes">—</span><span class="metric-label">Variables</span></div>
+        <div class="metric-card"><span class="metric-val" id="m-edges">—</span><span class="metric-label">Edges</span></div>
+        <div class="metric-card"><span class="metric-val" id="m-density">—</span><span class="metric-label">Density</span></div>
+        <div class="metric-card"><span class="metric-val" id="m-runtime">—</span><span class="metric-label">Runtime</span></div>
+        <div class="metric-card"><span class="metric-val" id="m-dag">—</span><span class="metric-label">Valid DAG</span></div>
+        <div class="metric-card"><span class="metric-val" id="m-samples">400</span><span class="metric-label">Samples</span></div>
+      </div>
+
+      <div class="divider"></div>
+      <div class="section-label">Export</div>
+      <button class="export-btn" onclick="exportEdges()">Edge list as JSON</button>
+      <button class="export-btn" onclick="exportPNG()">DAG as PNG</button>
+
+    </aside>
+
+    <!-- Main content -->
+    <div class="content">
+      <nav class="tabs">
+        <button class="tab active" data-tab="dag"         onclick="switchTab('dag')">Causal DAG</button>
+        <button class="tab"        data-tab="correlation" onclick="switchTab('correlation')">Correlation</button>
+        <button class="tab"        data-tab="degrees"     onclick="switchTab('degrees')">Degree Analysis</button>
+        <button class="tab"        data-tab="agreement"   onclick="switchTab('agreement')">Agreement</button>
+        <button class="tab"        data-tab="edges"       onclick="switchTab('edges')">Edge List</button>
+      </nav>
+
+      <!-- DAG -->
+      <div class="tab-content active" id="tab-dag">
+        <div class="plot-wrap">
+          <div class="plot-box" id="dag-container">
+            <div class="placeholder">
+              <h3>No graph computed</h3>
+              <p>Select an algorithm and click Run Discovery. The recovered causal DAG will render here.</p>
+              <div class="hint-grid">
+                <div class="hint"><strong>PC</strong> — runs conditional independence tests to orient edges from observational data</div>
+                <div class="hint"><strong>GES</strong> — greedily searches Markov equivalence classes and maximizes BIC score</div>
+                <div class="hint"><strong>FCI</strong> — extends PC to handle latent confounders, returns a PAG</div>
+                <div class="hint"><strong>Ensemble</strong> — runs all three and builds a consensus by majority vote</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Correlation -->
+      <div class="tab-content" id="tab-correlation">
+        <div class="plot-wrap">
+          <div class="plot-box" id="corr-container">
+            <div class="placeholder">
+              <h3>Pairwise correlation matrix</h3>
+              <p>Pearson correlations between all macroeconomic variables. Note: correlation is not causation.</p>
+              <button class="run-btn" style="width:160px;margin-top:8px;" onclick="loadCorrelation()">Load Matrix</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Degree Analysis -->
+      <div class="tab-content" id="tab-degrees">
+        <div class="plot-wrap">
+          <div class="plot-box" id="degree-container">
+            <div class="placeholder">
+              <h3>Degree analysis</h3>
+              <p>In-degree and out-degree per variable across algorithms. Run at least one algorithm first.</p>
+              <button class="run-btn" style="width:160px;margin-top:8px;" onclick="loadDegrees()">Load Chart</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Agreement -->
+      <div class="tab-content" id="tab-agreement">
+        <div class="plot-wrap">
+          <div class="plot-box" id="agreement-container">
+            <div class="placeholder">
+              <h3>Edge agreement</h3>
+              <p>How many algorithms agree on each directed edge. Run Ensemble mode to populate this.</p>
+              <button class="run-btn" style="width:160px;margin-top:8px;" onclick="loadAgreement()">Load Agreement</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Edge list -->
+      <div class="tab-content" id="tab-edges">
+        <div class="edge-list-wrap" id="edge-table-container">
+          <div class="placeholder" style="min-height:400px;">
+            <h3>No edges discovered</h3>
+            <p>Run causal discovery first.</p>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <div class="loading-overlay" id="loading-overlay" style="display:none">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <div class="loading-title" id="loading-title">Running algorithm</div>
+      <div class="loading-sub" id="loading-sub">Performing conditional independence tests</div>
+      <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

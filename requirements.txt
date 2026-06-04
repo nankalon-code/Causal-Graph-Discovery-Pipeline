@@ -1,0 +1,13 @@
+causal_learn
+flask
+flask-cors
+numpy
+pandas
+scipy
+statsmodels
+networkx
+plotly
+wbgapi
+scikit-learn
+seaborn
+pyvis
