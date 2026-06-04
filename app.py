@@ -23,6 +23,7 @@ from stability    import run_stability_selection
 from lingam_discovery import run_lingam, run_var_lingam
 from time_series  import run_pcmci
 from effect_estimation import estimate_ate, batch_ate, run_icp, add_environment_labels
+from visualizer   import build_correlation_heatmap, build_degree_chart, build_edge_agreement_heatmap, save_static_dag
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -383,4 +384,5 @@ def export_edges():
 
 if __name__ == "__main__":
     log.info("🚀 Causal Discovery Engine API — http://localhost:5050")
-    app.run(host="0.0.0.0", port=5050, debug=True)
+    debug_mode = os.environ.get("FLASK_DEBUG", "0") == "1"
+    app.run(host="0.0.0.0", port=5050, debug=debug_mode)
