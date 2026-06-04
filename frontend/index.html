@@ -47,6 +47,22 @@
           <span class="algo-name">FCI</span>
           <span class="algo-sub">Latent vars</span>
         </button>
+        <button class="algo-btn" data-algo="stability">
+          <span class="algo-name">Stability</span>
+          <span class="algo-sub">Bootstrap PC</span>
+        </button>
+        <button class="algo-btn" data-algo="lingam">
+          <span class="algo-name">LiNGAM</span>
+          <span class="algo-sub">Non-Gaussian</span>
+        </button>
+        <button class="algo-btn" data-algo="var_lingam">
+          <span class="algo-name">VAR-LiNGAM</span>
+          <span class="algo-sub">Lagged FCM</span>
+        </button>
+        <button class="algo-btn" data-algo="pcmci">
+          <span class="algo-name">PCMCI</span>
+          <span class="algo-sub">Lagged CI tests</span>
+        </button>
         <button class="algo-btn algo-ensemble" data-algo="ensemble">
           <span class="algo-name">Ensemble</span>
           <span class="algo-sub">Consensus graph</span>
@@ -83,6 +99,37 @@
             <option value="local_score_BIC">BIC</option>
             <option value="local_score_BDeu">BDeu (Bayesian)</option>
           </select>
+        </div>
+      </div>
+
+      <!-- Stability params -->
+      <div id="stability-params" class="param-panel" style="display:none">
+        <div class="section-label" style="border:none;padding-top:0;">Stability Parameters</div>
+        <div class="param-group">
+          <label class="param-label">Bootstrap Iterations (B)</label>
+          <div class="slider-row">
+            <input type="range" id="stab-b-slider" min="10" max="100" step="10" value="40" class="slider" />
+            <span class="slider-val" id="stab-b-val">40</span>
+          </div>
+        </div>
+        <div class="param-group">
+          <label class="param-label">Selection Threshold</label>
+          <div class="slider-row">
+            <input type="range" id="stab-th-slider" min="0.40" max="0.95" step="0.05" value="0.60" class="slider" />
+            <span class="slider-val" id="stab-th-val">0.60</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Time Series / Lag params -->
+      <div id="lag-params" class="param-panel" style="display:none">
+        <div class="section-label" style="border:none;padding-top:0;">Lag Parameters</div>
+        <div class="param-group">
+          <label class="param-label">Max Lags</label>
+          <div class="slider-row">
+            <input type="range" id="lag-slider" min="1" max="5" step="1" value="2" class="slider" />
+            <span class="slider-val" id="lag-val">2</span>
+          </div>
         </div>
       </div>
 
@@ -141,6 +188,8 @@
         <button class="tab"        data-tab="correlation" onclick="switchTab('correlation')">Correlation</button>
         <button class="tab"        data-tab="degrees"     onclick="switchTab('degrees')">Degree Analysis</button>
         <button class="tab"        data-tab="agreement"   onclick="switchTab('agreement')">Agreement</button>
+        <button class="tab"        data-tab="effect"      onclick="switchTab('effect')">Causal Effect (ATE)</button>
+        <button class="tab"        data-tab="icp"         onclick="switchTab('icp')">ICP (Invariant)</button>
         <button class="tab"        data-tab="edges"       onclick="switchTab('edges')">Edge List</button>
       </nav>
 
@@ -196,6 +245,70 @@
               <h3>Edge agreement</h3>
               <p>How many algorithms agree on each directed edge. Run Ensemble mode to populate this.</p>
               <button class="run-btn" style="width:160px;margin-top:8px;" onclick="loadAgreement()">Load Agreement</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Causal Effect (ATE) -->
+      <div class="tab-content" id="tab-effect">
+        <div class="effect-panel" style="padding:24px; max-width:800px; margin:0 auto;">
+          <h3 style="margin-top:0;font-weight:600;">DoWhy Average Treatment Effect (ATE)</h3>
+          <p style="color:var(--muted);margin-bottom:24px;">Quantify the causal effect of a treatment variable on an outcome variable using backdoor adjustment.</p>
+          <div class="param-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px;">
+            <div class="param-group">
+              <label class="param-label">Treatment (Cause)</label>
+              <select class="select" id="effect-treatment">
+                <!-- Populated dynamically -->
+              </select>
+            </div>
+            <div class="param-group">
+              <label class="param-label">Outcome (Effect)</label>
+              <select class="select" id="effect-outcome">
+                <!-- Populated dynamically -->
+              </select>
+            </div>
+          </div>
+          <button class="run-btn" style="width:180px;margin-bottom:32px;" onclick="calculateATE()">Estimate Effect</button>
+          
+          <div id="effect-results" style="display:none;background:#0d0d0d;border:1px solid #222;border-radius:6px;padding:24px;font-family:'JetBrains Mono',monospace;">
+            <div style="font-size:16px;margin-bottom:16px;color:#fff;">Estimation Results</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
+              <div><strong>ATE Point Estimate:</strong> <span id="ate-point" style="color:var(--green)">0.000</span></div>
+              <div><strong>Std Error:</strong> <span id="ate-se">—</span></div>
+              <div><strong>95% Confidence Interval:</strong> <span id="ate-ci">—</span></div>
+              <div><strong>p-value:</strong> <span id="ate-pval">—</span></div>
+            </div>
+            <div style="margin-top:20px;border-top:1px solid #222;padding-top:16px;">
+              <strong>Backdoor Adjustment Covariates:</strong>
+              <div id="ate-covariates" style="color:var(--muted);margin-top:8px;font-size:12px;">None</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ICP (Invariant Causal Prediction) -->
+      <div class="tab-content" id="tab-icp">
+        <div class="icp-panel" style="padding:24px; max-width:800px; margin:0 auto;">
+          <h3 style="margin-top:0;font-weight:600;">Invariant Causal Prediction (ICP)</h3>
+          <p style="color:var(--muted);margin-bottom:24px;">Discover stable causal parents that remain invariant across multiple environment contexts.</p>
+          <div class="param-group" style="margin-bottom:24px;max-width:360px;">
+            <label class="param-label">Target Variable</label>
+            <select class="select" id="icp-target">
+              <!-- Populated dynamically -->
+            </select>
+          </div>
+          <button class="run-btn" style="width:180px;margin-bottom:32px;" onclick="runICP()">Run ICP Analysis</button>
+
+          <div id="icp-results" style="display:none;background:#0d0d0d;border:1px solid #222;border-radius:6px;padding:24px;font-family:'JetBrains Mono',monospace;">
+            <div style="font-size:16px;margin-bottom:16px;color:#fff;">Causal Parents Discovered</div>
+            <div id="icp-parents-list" style="font-size:18px;color:var(--green);font-weight:bold;margin-bottom:24px;">None</div>
+            
+            <div style="border-top:1px solid #222;padding-top:16px;">
+              <strong>Tested Subsets (p-value >= 0.05 implies invariance):</strong>
+              <div id="icp-subsets" style="color:var(--muted);margin-top:12px;font-size:12px;max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">
+                <!-- Populated dynamically -->
+              </div>
             </div>
           </div>
         </div>

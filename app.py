@@ -19,13 +19,10 @@ ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "causal_engine"))
 from data_loader  import fetch_world_bank_data, preprocess
 from algorithms   import run_pc, run_ges, run_fci, build_consensus, graph_summary
-from visualizer   import (
-    build_plotly_dag,
-    build_correlation_heatmap,
-    build_degree_chart,
-    build_edge_agreement_heatmap,
-    save_static_dag,
-)
+from stability    import run_stability_selection
+from lingam_discovery import run_lingam, run_var_lingam
+from time_series  import run_pcmci
+from effect_estimation import estimate_ate, batch_ate, run_icp, add_environment_labels
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -68,7 +65,7 @@ def index():
 
 @app.route("/api/health")
 def health():
-    return jsonify({"status": "ok", "version": "2.0.0"})
+    return jsonify({"status": "ok", "version": "3.0.0"})
 
 
 @app.route("/api/dataset/info")
@@ -94,8 +91,8 @@ def dataset_info():
 def discover():
     """
     Run causal discovery.
-    Body: { "algorithm": "pc"|"ges"|"fci"|"ensemble",
-             "params": { "alpha": 0.05, "ci_test": "fisherz", ... } }
+    Body: { "algorithm": "pc"|"ges"|"fci"|"ensemble"|"stability"|"lingam"|"var_lingam"|"pcmci",
+             "params": { ... } }
     """
     try:
         body      = request.json or {}
@@ -109,38 +106,131 @@ def discover():
 
         log.info(f"Running {algo.upper()} on {data.shape} array …")
 
-        results = []
-        if algo in ("pc", "ensemble"):
+        main_result = None
+
+        if algo == "pc":
             alpha   = float(params.get("alpha", 0.05))
             ci_test = params.get("ci_test", "fisherz")
-            pc_res  = run_pc(data, col_names, alpha=alpha, ci_test=ci_test)
-            results.append(pc_res)
-            _CACHE["pc"] = pc_res
+            res     = run_pc(data, col_names, alpha=alpha, ci_test=ci_test)
+            _CACHE["pc"] = res
+            main_result = res
 
-        if algo in ("ges", "ensemble"):
+        elif algo == "ges":
             score = params.get("score_fn", "local_score_BIC")
-            ges_res = run_ges(data, col_names, score_fn=score)
-            results.append(ges_res)
-            _CACHE["ges"] = ges_res
+            res   = run_ges(data, col_names, score_fn=score)
+            _CACHE["ges"] = res
+            main_result = res
 
-        if algo in ("fci", "ensemble"):
+        elif algo == "fci":
             alpha   = float(params.get("alpha", 0.05))
-            fci_res = run_fci(data, col_names, alpha=alpha)
-            results.append(fci_res)
+            res     = run_fci(data, col_names, alpha=alpha)
+            _CACHE["fci"] = res
+            main_result = res
+
+        elif algo == "ensemble":
+            alpha     = float(params.get("alpha", 0.05))
+            ci_test   = params.get("ci_test", "fisherz")
+            score     = params.get("score_fn", "local_score_BIC")
+            threshold = float(params.get("threshold", 0.5))
+
+            pc_res    = run_pc(data, col_names, alpha=alpha, ci_test=ci_test)
+            ges_res   = run_ges(data, col_names, score_fn=score)
+            fci_res   = run_fci(data, col_names, alpha=alpha)
+
+            _CACHE["pc"]  = pc_res
+            _CACHE["ges"] = ges_res
             _CACHE["fci"] = fci_res
 
-        if algo == "ensemble" and len(results) >= 2:
-            threshold = float(params.get("threshold", 0.5))
-            consensus = build_consensus(results, col_names, threshold=threshold)
-            main_result = consensus
+            consensus = build_consensus([pc_res, ges_res, fci_res], col_names, threshold=threshold)
             _CACHE["ensemble"] = consensus
-        elif results:
-            main_result = results[-1]
+            main_result = consensus
+
+        elif algo == "stability":
+            B = int(params.get("B", 50))
+            threshold = float(params.get("threshold", 0.60))
+            alpha = float(params.get("alpha", 0.05))
+            ci_test = params.get("ci_test", "fisherz")
+
+            stab = run_stability_selection(data, col_names, B=B, threshold=threshold, alpha=alpha, ci_test=ci_test)
+            
+            # Pack into a CausalResult dummy container for the visualizer
+            import networkx as nx
+            from algorithms import CausalResult
+            adj_mat = np.zeros((len(col_names), len(col_names)), dtype=int)
+            g = nx.DiGraph()
+            g.add_nodes_from(col_names)
+            for s, d, c in stab.stable_edges:
+                i, j = col_names.index(s), col_names.index(d)
+                adj_mat[i, j] = 1
+                g.add_edge(s, d, weight=c)
+
+            res = CausalResult(
+                algorithm="STABILITY",
+                adj_matrix=adj_mat,
+                edge_list=stab.stable_edges,
+                pdag=None,
+                nx_graph=g,
+                runtime_s=0.0,  # calculated internally or omitted
+                n_nodes=len(col_names),
+                n_edges=len(stab.stable_edges),
+            )
+            _CACHE["stability"] = res
+            main_result = res
+
+        elif algo == "lingam":
+            res = run_lingam(data, col_names)
+            _CACHE["lingam"] = res
+            main_result = res
+
+        elif algo == "var_lingam":
+            lags = int(params.get("lags", 2))
+            res = run_var_lingam(data, col_names, lags=lags)
+            _CACHE["var_lingam"] = res
+            main_result = res
+
+        elif algo == "pcmci":
+            lags = int(params.get("lags", 2))
+            alpha = float(params.get("alpha", 0.05))
+            ts_res = run_pcmci(data, col_names, tau_max=lags, alpha=alpha)
+            
+            # Wrap as CausalResult
+            import networkx as nx
+            from algorithms import CausalResult
+            adj_mat = np.zeros((len(col_names), len(col_names)), dtype=int)
+            g = nx.DiGraph()
+            g.add_nodes_from(col_names)
+            
+            # Combine contemp and lagged edges
+            edges = []
+            for e in ts_res.contemp_edges:
+                edges.append((e["src"], e["dst"], abs(e["coeff"])))
+                i, j = col_names.index(e["src"]), col_names.index(e["dst"])
+                adj_mat[i, j] = 1
+                g.add_edge(e["src"], e["dst"], weight=abs(e["coeff"]))
+                
+            for e in ts_res.lagged_edges:
+                label = f"{e['src']}(t-{e['lag']})"
+                # To prevent layout issues, we map lagged nodes as virtual nodes or simple edges
+                if label not in g:
+                    g.add_node(label)
+                g.add_edge(label, e["dst"], weight=abs(e["coeff"]))
+                edges.append((label, e["dst"], abs(e["coeff"])))
+
+            res = CausalResult(
+                algorithm=ts_res.method,
+                adj_matrix=adj_mat,
+                edge_list=edges,
+                pdag=ts_res,
+                nx_graph=g,
+                runtime_s=ts_res.runtime_s,
+                n_nodes=len(g.nodes),
+                n_edges=len(edges),
+            )
+            _CACHE["pcmci"] = res
+            main_result = res
+
         else:
             return jsonify({"error": f"Unknown algorithm: {algo}"}), 400
-
-        # ── Generate visualizations ─────────────────────────────────────
-        dag_html  = build_plotly_dag(main_result, col_names, layout=layout)
 
         # Build response payload
         return jsonify({
@@ -149,11 +239,71 @@ def discover():
             "n_edges":    main_result.n_edges,
             "runtime_s":  round(main_result.runtime_s, 3),
             "edge_list":  [(s, d, round(c, 3)) for s, d, c in main_result.edge_list],
-            "summary":    graph_summary(main_result),
-            "dag_html":   dag_html,
-            "columns":    col_names,
+            "summary":    graph_summary(main_result) if hasattr(main_result, 'nx_graph') else {},
+            "columns":    list(main_result.nx_graph.nodes) if hasattr(main_result, 'nx_graph') else col_names,
         })
 
+    except Exception as e:
+        log.error(traceback.format_exc())
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/effect", methods=["POST"])
+def calculate_effect():
+    """Calculate ATE using backdoor adjustment for chosen src -> dst."""
+    try:
+        body = request.json or {}
+        src = body.get("treatment")
+        dst = body.get("outcome")
+        algo = body.get("algo", "pc")
+        
+        p = _get_data()
+        df = p["df_clean"]
+        col_names = p["columns"]
+        
+        result = _CACHE.get(algo)
+        if not result:
+            return jsonify({"error": f"Run {algo.upper()} first to generate a causal graph"}), 400
+            
+        ate_res = estimate_ate(df, col_names, result.edge_list, src, dst)
+        return jsonify({
+            "treatment": ate_res.treatment,
+            "outcome": ate_res.outcome,
+            "ate": ate_res.ate,
+            "ci_lower": ate_res.ci_lower,
+            "ci_upper": ate_res.ci_upper,
+            "p_value": ate_res.p_value,
+            "std_error": ate_res.std_error,
+            "backdoor_vars": ate_res.backdoor_vars,
+        })
+    except Exception as e:
+        log.error(traceback.format_exc())
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/icp", methods=["POST"])
+def calculate_icp():
+    """Run Invariant Causal Prediction for a given target variable."""
+    try:
+        body = request.json or {}
+        target = body.get("target")
+        alpha = float(body.get("alpha", 0.05))
+        
+        p = _get_data()
+        df = p["df_clean"]
+        col_names = p["columns"]
+        
+        # Add synthetic environment labels based on split groups (simulating countries or epochs)
+        df_env = add_environment_labels(df, n_environments=4)
+        
+        icp_res = run_icp(df_env, col_names, target, env_col="environment", alpha=alpha)
+        
+        return jsonify({
+            "target": icp_res.target,
+            "accepted_sets": [list(s) for s in icp_res.accepted_sets],
+            "causal_parents": icp_res.causal_parents,
+            "p_values": icp_res.p_values,
+        })
     except Exception as e:
         log.error(traceback.format_exc())
         return jsonify({"error": str(e)}), 500

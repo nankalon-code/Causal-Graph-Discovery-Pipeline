@@ -23,7 +23,7 @@ const VAR_LABEL = {
   INFLOWS:            "FDI Inflows",
 };
 
-const state = { algorithm: "pc", layout: "hierarchical", lastResult: null };
+const state = { algorithm: "pc", layout: "hierarchical", lastResult: null, columns: [] };
 
 // ── Init ──────────────────────────────────────────────────────────
 document.addEventListener("DOMContentLoaded", () => {
@@ -31,6 +31,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindAlgoBtns();
   bindLayoutBtns();
   checkHealth();
+  loadDatasetInfo();
 });
 
 async function checkHealth() {
@@ -44,16 +45,63 @@ async function checkHealth() {
   }
 }
 
+async function loadDatasetInfo() {
+  try {
+    const r = await fetch(`${API}/dataset/info`);
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    
+    state.columns = d.columns;
+    populateDropdowns(d.columns);
+  } catch (e) {
+    console.error("Failed to load columns:", e);
+  }
+}
+
+function populateDropdowns(cols) {
+  const tSel = document.getElementById("effect-treatment");
+  const oSel = document.getElementById("effect-outcome");
+  const iSel = document.getElementById("icp-target");
+  
+  if (!tSel || !oSel || !iSel) return;
+  
+  tSel.innerHTML = "";
+  oSel.innerHTML = "";
+  iSel.innerHTML = "";
+  
+  cols.forEach(c => {
+    const label = VAR_LABEL[c] || c;
+    tSel.add(new Option(label, c));
+    oSel.add(new Option(label, c));
+    iSel.add(new Option(label, c));
+  });
+
+  // Default selection offsets
+  if (tSel.options.length > 1) {
+    tSel.selectedIndex = 8; // INTEREST_RATE
+    oSel.selectedIndex = 5; // GDP_GROWTH
+    iSel.selectedIndex = 5; // GDP_GROWTH
+  }
+}
+
 // ── Sliders ───────────────────────────────────────────────────────
 function bindSliders() {
-  [["alpha-slider","alpha-val"],["threshold-slider","threshold-val"],["ens-alpha-slider","ens-alpha-val"]]
-    .forEach(([sid, vid]) => {
-      const s = document.getElementById(sid);
-      if (!s) return;
-      s.addEventListener("input", () => {
-        document.getElementById(vid).textContent = parseFloat(s.value).toFixed(2);
-      });
+  const pairs = [
+    ["alpha-slider", "alpha-val"],
+    ["threshold-slider", "threshold-val"],
+    ["ens-alpha-slider", "ens-alpha-val"],
+    ["stab-b-slider", "stab-b-val"],
+    ["stab-th-slider", "stab-th-val"],
+    ["lag-slider", "lag-val"]
+  ];
+  
+  pairs.forEach(([sid, vid]) => {
+    const s = document.getElementById(sid);
+    if (!s) return;
+    s.addEventListener("input", () => {
+      document.getElementById(vid).textContent = parseFloat(s.value).toFixed(2);
     });
+  });
 }
 
 // ── Algorithm selection ───────────────────────────────────────────
@@ -69,12 +117,26 @@ function bindAlgoBtns() {
 }
 
 function showParamsFor(algo) {
-  ["pc-params","ges-params","ensemble-params"].forEach(id => {
+  ["pc-params", "ges-params", "ensemble-params", "stability-params", "lag-params"].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = "none";
   });
-  const map = { pc:"pc-params", ges:"ges-params", ensemble:"ensemble-params" };
-  if (map[algo]) { const el = document.getElementById(map[algo]); if (el) el.style.display = "block"; }
+  
+  if (algo === "pc" || algo === "fci") {
+    document.getElementById("pc-params").style.display = "block";
+  } else if (algo === "ges") {
+    document.getElementById("ges-params").style.display = "block";
+  } else if (algo === "ensemble") {
+    document.getElementById("ensemble-params").style.display = "block";
+  } else if (algo === "stability") {
+    document.getElementById("stability-params").style.display = "block";
+    document.getElementById("pc-params").style.display = "block"; // uses same CI / alpha parameters
+  } else if (algo === "var_lingam" || algo === "pcmci") {
+    document.getElementById("lag-params").style.display = "block";
+    if (algo === "pcmci") {
+      document.getElementById("pc-params").style.display = "block"; // uses alpha for CI tests
+    }
+  }
 }
 
 // ── Layout selection ──────────────────────────────────────────────
@@ -84,6 +146,9 @@ function bindLayoutBtns() {
       document.querySelectorAll(".layout-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       state.layout = btn.dataset.layout;
+      if (state.lastResult) {
+        renderDAG(state.lastResult);
+      }
     });
   });
 }
@@ -141,10 +206,18 @@ function buildParams(algo) {
   const score = document.getElementById("score-fn")?.value ?? "local_score_BIC";
   const thr   = parseFloat(document.getElementById("threshold-slider")?.value ?? 0.5);
   const ea    = parseFloat(document.getElementById("ens-alpha-slider")?.value ?? 0.05);
+  
+  const stabB = parseInt(document.getElementById("stab-b-slider")?.value ?? 50);
+  const stabTh = parseFloat(document.getElementById("stab-th-slider")?.value ?? 0.60);
+  const lags = parseInt(document.getElementById("lag-slider")?.value ?? 2);
+
   if (algo === "pc")       return { alpha, ci_test: ci };
   if (algo === "ges")      return { score_fn: score };
   if (algo === "fci")      return { alpha };
   if (algo === "ensemble") return { alpha: ea, threshold: thr, score_fn: score };
+  if (algo === "stability") return { B: stabB, threshold: stabTh, alpha, ci_test: ci };
+  if (algo === "var_lingam") return { lags };
+  if (algo === "pcmci")      return { lags, alpha };
   return {};
 }
 
@@ -153,7 +226,7 @@ function renderDAG(data) {
   const box = document.getElementById("dag-container");
 
   const isDAG = data.summary?.is_dag;
-  const dagLabel = isDAG ? "Yes" : "No (cycle/PAG)";
+  const dagLabel = isDAG ? "Yes" : "No (cycle/PAG/Lagged)";
   const dagColor = isDAG ? "var(--green)" : "var(--gold)";
 
   box.innerHTML = `
@@ -173,7 +246,7 @@ function renderDAG(data) {
 function drawDAG(divId, edgeList, columns, algorithm) {
   const pos = springLayout(columns, edgeList);
 
-  const COLORS = { PC:"#7c6cf5", GES:"#4da6ff", FCI:"#3ecf8e", ENSEMBLE:"#f5c542" };
+  const COLORS = { PC:"#7c6cf5", GES:"#4da6ff", FCI:"#3ecf8e", ENSEMBLE:"#f5c542", STABILITY:"#ff6b6b", LINGAM:"#a29bfe", VAR_LINGAM:"#00cec9", PCMCI:"#fdcb6e" };
   const accentColor = COLORS[algorithm] || "#7c6cf5";
 
   // Degree counts
@@ -207,7 +280,6 @@ function drawDAG(divId, edgeList, columns, algorithm) {
     nx.push(pos[node][0]); ny.push(pos[node][1]);
     nt.push(VAR_LABEL[node] || node);
     const ratio = inDeg[node] / Math.max(1, inDeg[node]+outDeg[node]);
-    // color: causes = accent, effects = dim
     const l = 35 + ratio * 20;
     nc.push(`hsl(235, 60%, ${l}%)`);
     ns.push(28 + (inDeg[node]+outDeg[node]) * 5);
@@ -379,12 +451,10 @@ async function loadDegrees() {
     const r = await fetch(`${API}/visualize/degree_chart`);
     const d = await r.json();
     if (d.error) throw new Error(d.error);
-    box.innerHTML = d.html;
-    // Re-run any embedded plotly scripts won't work. We need a native call.
-    // Fallback: show the HTML string (it contains the Plotly div) — inject it safely:
     box.innerHTML = `<div style="width:100%;height:100%;min-height:480px;" id="degree-inject">${d.html}</div>`;
   } catch (e) {
     showToast(e.message, "error");
+    box.innerHTML = `<div class="placeholder"><h3>No degree chart available</h3><p>Ensure you run some discovery first.</p></div>`;
   }
 }
 
@@ -396,6 +466,89 @@ async function loadAgreement() {
     const d = await r.json();
     if (d.error) throw new Error(d.error);
     box.innerHTML = `<div style="width:100%;height:100%;min-height:480px;">${d.html}</div>`;
+  } catch (e) {
+    showToast(e.message, "error");
+    box.innerHTML = `<div class="placeholder"><h3>No edge agreement available</h3><p>Ensure you run Ensemble mode first.</p></div>`;
+  }
+}
+
+// ── Causal Effect Estimation (ATE) ───────────────────────────────
+async function calculateATE() {
+  const tr = document.getElementById("effect-treatment").value;
+  const ou = document.getElementById("effect-outcome").value;
+  const resultsDiv = document.getElementById("effect-results");
+  
+  try {
+    const r = await fetch(`${API}/effect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ treatment: tr, outcome: ou, algo: state.algorithm })
+    });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    
+    document.getElementById("ate-point").textContent = d.ate.toFixed(4);
+    document.getElementById("ate-se").textContent = d.std_error.toFixed(4);
+    document.getElementById("ate-ci").textContent = `[${d.ci_lower.toFixed(4)}, ${d.ci_upper.toFixed(4)}]`;
+    document.getElementById("ate-pval").textContent = d.p_value.toFixed(4);
+    
+    const covs = d.backdoor_vars.length > 0 
+      ? d.backdoor_vars.map(c => VAR_LABEL[c] || c).join(", ") 
+      : "None (Direct relationship without confounders)";
+    document.getElementById("ate-covariates").textContent = covs;
+    
+    resultsDiv.style.display = "block";
+    showToast("ATE Estimated successfully", "success");
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+// ── Invariant Causal Prediction (ICP) ─────────────────────────────
+async function runICP() {
+  const target = document.getElementById("icp-target").value;
+  const resultsDiv = document.getElementById("icp-results");
+  
+  try {
+    const r = await fetch(`${API}/icp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: target, alpha: 0.05 })
+    });
+    const d = await r.json();
+    if (d.error) throw new Error(d.error);
+    
+    const parents = d.causal_parents.length > 0 
+      ? d.causal_parents.map(c => VAR_LABEL[c] || c).join(", ") 
+      : "No invariant causal parents detected at alpha=0.05";
+      
+    document.getElementById("icp-parents-list").textContent = parents;
+    
+    // Subsets list
+    const subContainer = document.getElementById("icp-subsets");
+    subContainer.innerHTML = "";
+    Object.entries(d.p_values).forEach(([subset, pval]) => {
+      const el = document.createElement("div");
+      el.style.display = "flex";
+      el.style.justifyContent = "space-between";
+      el.style.padding = "4px 8px";
+      el.style.borderBottom = "1px solid #1a1a1a";
+      
+      const cleanSet = subset.replace(/[()']/g, "").split(", ").map(c => VAR_LABEL[c] || c).join(", ");
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = cleanSet || "Empty set (Y ~ intercept)";
+      
+      const pvalSpan = document.createElement("span");
+      pvalSpan.textContent = `p = ${pval.toFixed(4)}`;
+      pvalSpan.style.color = pval >= 0.05 ? "var(--green)" : "var(--muted)";
+      
+      el.appendChild(nameSpan);
+      el.appendChild(pvalSpan);
+      subContainer.appendChild(el);
+    });
+    
+    resultsDiv.style.display = "block";
+    showToast("ICP Analysis completed", "success");
   } catch (e) {
     showToast(e.message, "error");
   }
@@ -436,11 +589,21 @@ function setStatus(text, ok) {
 }
 
 function showLoading(algo) {
-  const names = { pc:"PC Algorithm", ges:"GES Algorithm", fci:"FCI Algorithm", ensemble:"Ensemble" };
+  const names = { 
+    pc: "PC Algorithm", 
+    ges: "GES Algorithm", 
+    fci: "FCI Algorithm", 
+    ensemble: "Ensemble Consensus", 
+    stability: "Stability Selection",
+    lingam: "DirectLiNGAM",
+    var_lingam: "VAR-LiNGAM",
+    pcmci: "PCMCI time-series"
+  };
   document.getElementById("loading-title").textContent = names[algo] ?? algo;
   document.getElementById("loading-sub").textContent =
     algo === "ensemble" ? "Running PC + GES + FCI, then building consensus" :
-    "Performing conditional independence tests on macroeconomic data";
+    algo === "stability" ? "Bootstrapping PC selection probability matrix..." :
+    "Performing causal discovery tests on macroeconomic dataset";
   const pf = document.getElementById("progress-fill");
   pf.style.animation = "none";
   requestAnimationFrame(() => { pf.style.animation = "progress-anim 45s linear forwards"; });
