@@ -33,6 +33,22 @@
     <!-- Sidebar -->
     <aside class="sidebar">
 
+      <div class="section-label">Dataset Source</div>
+      <div class="dataset-upload-panel">
+        <label for="csv-file-input" class="upload-btn">
+          <svg style="width:14px;height:14px;vertical-align:middle;margin-right:4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <span>Upload custom CSV</span>
+        </label>
+        <input type="file" id="csv-file-input" accept=".csv" style="display:none;" />
+        <div id="upload-status-text" class="status-text">Using World Bank defaults</div>
+      </div>
+
+      <div class="divider"></div>
+
       <div class="section-label">Algorithm</div>
       <div class="algo-grid">
         <button class="algo-btn active" data-algo="pc">

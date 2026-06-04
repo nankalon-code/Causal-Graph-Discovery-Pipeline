@@ -30,6 +30,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindSliders();
   bindAlgoBtns();
   bindLayoutBtns();
+  bindDatasetUpload();
   checkHealth();
   loadDatasetInfo();
 });
@@ -53,9 +54,53 @@ async function loadDatasetInfo() {
     
     state.columns = d.columns;
     populateDropdowns(d.columns);
+    
+    const samplesCard = document.getElementById("m-samples");
+    if (samplesCard && d.n_samples) {
+      samplesCard.textContent = d.n_samples;
+    }
   } catch (e) {
     console.error("Failed to load columns:", e);
   }
+}
+
+function bindDatasetUpload() {
+  const fileInput = document.getElementById("csv-file-input");
+  const statusText = document.getElementById("upload-status-text");
+  
+  if (!fileInput || !statusText) return;
+  
+  fileInput.addEventListener("change", async () => {
+    if (!fileInput.files || fileInput.files.length === 0) return;
+    const file = fileInput.files[0];
+    statusText.textContent = `Uploading ${file.name}...`;
+    
+    const formData = new FormData();
+    formData.append("file", file);
+    
+    try {
+      const res = await fetch(`${API}/upload`, {
+        method: "POST",
+        body: formData
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      
+      statusText.textContent = `Using: ${file.name}`;
+      showToast(data.message || "Custom CSV uploaded successfully.", "success");
+      
+      if (data.warning) {
+        showToast(data.warning, "warning");
+      }
+      
+      await loadDatasetInfo();
+      
+    } catch (err) {
+      statusText.textContent = "Using World Bank defaults";
+      showToast(err.message, "error");
+      console.error(err);
+    }
+  });
 }
 
 function populateDropdowns(cols) {
@@ -181,13 +226,19 @@ async function runDiscovery() {
     const data = await res.json();
     if (data.error) throw new Error(data.error);
 
-    state.lastResult = data;
+    const jobId = data.job_id;
+    if (!jobId) throw new Error("No Job ID returned from backend.");
+
+    // Start polling the job status
+    const result = await pollJobStatus(jobId);
+
+    state.lastResult = result;
     hideLoading();
-    renderDAG(data);
-    updateMetrics(data);
-    renderEdgeTable(data.edge_list, data.columns);
+    renderDAG(result);
+    updateMetrics(result);
+    renderEdgeTable(result.edge_list, result.columns);
     setStatus("Done", true);
-    showToast(`${data.algorithm}: ${data.n_edges} edges in ${data.runtime_s}s`, "success");
+    showToast(`${result.algorithm}: ${result.n_edges} edges in ${result.runtime_s}s`, "success");
     switchTab("dag");
 
   } catch (err) {
@@ -198,6 +249,37 @@ async function runDiscovery() {
     btn.disabled = false;
     label.textContent = "Run Discovery";
   }
+}
+
+async function pollJobStatus(jobId) {
+  return new Promise((resolve, reject) => {
+    const checkStatus = async () => {
+      try {
+        const res = await fetch(`${API}/job/${jobId}`);
+        const job = await res.json();
+        if (job.error) {
+          reject(new Error(job.error));
+          return;
+        }
+        
+        if (job.status === "completed") {
+          if (!job.result) {
+            reject(new Error("Job completed but returned no result."));
+          } else {
+            resolve(job.result);
+          }
+        } else if (job.status === "failed") {
+          reject(new Error(job.error || "Causal discovery job execution failed."));
+        } else {
+          // Status is pending or running. Wait and poll again.
+          setTimeout(checkStatus, 1000);
+        }
+      } catch (err) {
+        reject(err);
+      }
+    };
+    setTimeout(checkStatus, 500); // initial check after 500ms
+  });
 }
 
 function buildParams(algo) {

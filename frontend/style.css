@@ -350,3 +350,41 @@ body {
   border-radius: var(--radius); padding: 12px;
   margin-bottom: 4px;
 }
+
+/* ── Dataset Upload Panel ────────────────────────────────── */
+.dataset-upload-panel {
+  background: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.upload-btn {
+  background: var(--s3);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.upload-btn:hover {
+  background: var(--border);
+  border-color: var(--accent);
+}
+.status-text {
+  font-size: 10px;
+  color: var(--muted);
+  font-family: 'JetBrains Mono', monospace;
+  text-align: center;
+  word-break: break-all;
+}
