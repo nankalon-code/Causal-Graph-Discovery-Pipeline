@@ -3,8 +3,13 @@ import json
 import pandas as pd
 from pathlib import Path
 import logging
+import os
+from dotenv import load_dotenv
 
-DB_PATH = Path(__file__).parent.parent / "causal_lens.db"
+load_dotenv()
+
+DB_PATH = Path(os.environ.get("DB_PATH", str(Path(__file__).parent.parent / "causal_lens.db")))
+
 log = logging.getLogger("causal-db")
 
 def get_db_connection():
