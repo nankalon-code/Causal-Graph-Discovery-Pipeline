@@ -9,8 +9,14 @@ import logging
 import traceback
 import uuid
 import threading
+import sqlite3
+import networkx as nx
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from dotenv import load_dotenv
+
+# Load configuration from .env file
+load_dotenv()
 
 import numpy as np
 import pandas as pd
@@ -29,7 +35,7 @@ from effect_estimation import estimate_ate, run_icp, add_environment_labels
 from visualizer   import build_correlation_heatmap, build_degree_chart, build_edge_agreement_heatmap, save_static_dag
 
 # SQLite Persistence Module
-from db import save_job, get_job, save_session_dataset, get_session_dataset
+from db import save_job, get_job, save_session_dataset, get_session_dataset, get_db_connection
 
 # ── Logging ──────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -47,7 +53,10 @@ OUTPUTS.mkdir(exist_ok=True)
 
 app = Flask(__name__, static_folder=str(STATIC), static_url_path="/")
 app.secret_key = os.environ.get("FLASK_SECRET_KEY", "causallens_secure_session_key_98765")
-CORS(app, supports_credentials=True)
+
+cors_origin = os.environ.get("CORS_ORIGIN", "*")
+CORS(app, resources={r"/api/*": {"origins": cors_origin}}, supports_credentials=True)
+
 
 # ── Thread-safe Global Data Cache (Default World Bank) ───────────────────────
 _DATA_CACHE = None
@@ -77,7 +86,6 @@ def _reconstruct_causal_result(job_data):
     if not job_data or not job_data.get("result"):
         return None
     res = job_data["result"]
-    import networkx as nx
     g = nx.DiGraph()
     g.add_nodes_from(res.get("columns", []))
     for s, d, c in res.get("edge_list", []):
@@ -95,7 +103,7 @@ def _reconstruct_causal_result(job_data):
 
 # Retrieve the latest completed algorithm results from SQLite to feed degree and agreement charts
 def _get_latest_cached_result(algo: str, session_id: str):
-    conn = sqlite3_connect_helper()
+    conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
         SELECT * FROM jobs 
@@ -110,9 +118,6 @@ def _get_latest_cached_result(algo: str, session_id: str):
         "result": json.loads(row["result_json"]) if row["result_json"] else None
     })
 
-def sqlite3_connect_helper():
-    import sqlite3
-    return sqlite3.connect(str(BASE / "causal_lens.db"))
 
 # ── ThreadPoolExecutor for background causal discovery jobs ──────────────────
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
@@ -170,7 +175,6 @@ def _run_discovery_job(job_id: str, algo: str, params: dict, session_id: str):
 
             stab = run_stability_selection(data, col_names, B=B, threshold=threshold, alpha=alpha, ci_test=ci_test)
             
-            import networkx as nx
             adj_mat = np.zeros((len(col_names), len(col_names)), dtype=int)
             g = nx.DiGraph()
             g.add_nodes_from(col_names)
@@ -202,7 +206,6 @@ def _run_discovery_job(job_id: str, algo: str, params: dict, session_id: str):
             alpha = float(params.get("alpha", 0.05))
             ts_res = run_pcmci(data, col_names, tau_max=lags, alpha=alpha)
             
-            import networkx as nx
             adj_mat = np.zeros((len(col_names), len(col_names)), dtype=int)
             g = nx.DiGraph()
             g.add_nodes_from(col_names)
@@ -588,6 +591,9 @@ def export_edges():
 
 
 if __name__ == "__main__":
-    log.info("🚀 Causal Discovery Engine API — http://localhost:5050")
+    host = os.environ.get("FLASK_RUN_HOST", "0.0.0.0")
+    port = int(os.environ.get("FLASK_RUN_PORT", "5050"))
+    log.info(f"🚀 Causal Discovery Engine API — http://{host}:{port}")
     debug_mode = os.environ.get("FLASK_DEBUG", "0") == "1"
-    app.run(host="0.0.0.0", port=5050, debug=debug_mode)
+    app.run(host=host, port=port, debug=debug_mode)
+
